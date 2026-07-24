@@ -1,0 +1,323 @@
+// This file defines the data contracts (messages) for your Axiom package.
+// Every node's --input and --output refers to a message defined here.
+//
+// Run `axiom create message <Name>` to scaffold a new message below.
+// Run `axiom generate` to compile these definitions into language bindings in gen/.
+//
+// DOCUMENTATION
+//   Comments written directly above a message or field declaration are extracted
+//   automatically at publish time and shown in the Axiom registry as documentation.
+//   Write your descriptions there — no separate doc files needed.
+//
+//   Leading comment  (no blank line before the declaration) → registry description ✓
+//   Detached comment (blank line before the declaration)    → ignored by registry  ✗
+//
+// This file is yours to edit. Axiom only appends new message blocks — it never
+// overwrites or removes content you have written.
+
+syntax = "proto3";
+
+package christiangeorgelucas.cose_tools;
+
+option go_package = ".;gen";
+
+// Data contracts for christiangeorgelucas/cose-tools.
+//
+// COSE (CBOR Object Signing and Encryption, RFC 9052, formerly RFC 8152) is
+// the CBOR-native analogue of JOSE/JWS/JWE: compact signed, MACed, and
+// encrypted messages built on RFC 8949 CBOR framing. This package wraps
+// pycose (BSD-3-Clause, https://github.com/TimothyClaeys/pycose — the Python
+// COSE implementation used by, among others, the pyMDOC-CBOR ISO 18013-5
+// mobile-driving-license/EUDI-Wallet reference stack), whose only
+// dependencies are themselves permissive (pyca/cryptography
+// Apache-2.0-OR-BSD-3-Clause; cbor2, ecdsa, attrs MIT; certvalidator +
+// asn1crypto + oscrypto MIT; cffi MIT-0; pycparser BSD-3-Clause).
+//
+// SCOPE VS christiangeorgelucas/cbor-tools. cbor-tools' InspectCose node does
+// a STRUCTURAL decode of COSE_Sign1/Mac0/Encrypt0 only — it explicitly
+// performs no cryptographic verification and accepts no key material. This
+// package is the cryptographic complement: real signature/MAC verification
+// and AEAD decryption against a caller-supplied key (rejecting a wrong key,
+// a tampered payload, or an algorithm-confusion downgrade), plus
+// constructing new signed/MACed/encrypted COSE messages. DecodeCose below is
+// a superset of InspectCose's structural decode (typed header/algorithm
+// fields instead of opaque JSON, and it also handles the multi-signer/
+// multi-recipient COSE_Sign/COSE_Mac/COSE_Encrypt forms InspectCose declines
+// to parse) but still performs no verification on its own — pair it with
+// VerifySign1/VerifySign/VerifyMac0/Decrypt0 for that.
+//
+// KEY MATERIAL. Every node takes key material as a direct argument (PEM for
+// asymmetric EC/OKP/RSA keys, raw bytes for symmetric keys) supplied by the
+// caller on every call; this package generates, stores, and remembers
+// nothing. No key is ever generated, cached, or echoed back beyond what the
+// caller already supplied.
+//
+// HEADER CONVENTION. A decoded COSE header bucket (protected or
+// unprotected) is reported as a CoseHeaders message: the handful of
+// registered parameters an agent almost always wants (alg, kid, iv,
+// content_type, crit) are typed fields, decoded to their friendly COSE
+// algorithm name (e.g. "ES256") where recognized; `params_json` carries
+// EVERY parameter in the bucket (including the typed ones, redundantly) as
+// CBOR-JSON text using the same convention as christiangeorgelucas/cbor-tools
+// (an integer map key renders as its decimal-string form; a byte-string
+// value as {"$bytes": "<base64>"}; any other CBOR tag as {"$tag":N,
+// "$value":...}) — the escape hatch for parameters this package does not
+// specially type (e.g. x5chain).
+//
+// ERROR CONTRACT. `error` (or `error` inside a verify result) is non-empty
+// ONLY for a request this package could not process at all — malformed
+// CBOR/COSE framing, an unsupported/unrecognized algorithm, or key material
+// that fails to parse. A well-formed request that is cryptographically
+// invalid (wrong key, tampered payload, tampered header, mismatched
+// algorithm) is NEVER reported as an error: it is reported as
+// `valid: false` (or `ok: false` for Decrypt0) with `error` left empty. This
+// distinction is load-bearing — collapsing "malformed" and "invalid" into
+// one signal would let a caller mistake a processing failure for a
+// definitive rejection, or vice versa.
+
+// Raw COSE-message bytes (a CBOR-encoded COSE_Sign1/Mac0/Encrypt0/Sign/Mac/
+// Encrypt item, tagged or untagged) to decode.
+message CoseInput {
+  bytes data = 1;
+}
+
+// A single COSE header bucket (protected or unprotected), decoded. See the
+// package-level comment for the params_json convention.
+message CoseHeaders {
+  // The signing/MAC/encryption algorithm (label 1), decoded to its COSE
+  // friendly name (e.g. "ES256", "HS256", "A128GCM") when recognized.
+  // Empty when the bucket has no alg parameter, or when its value is a
+  // private/unrecognized algorithm identifier (still present in params_json).
+  string alg = 1;
+  // Key identifier (label 4). Empty when absent.
+  bytes kid = 2;
+  // Full or partial IV (labels 5/6). Empty when absent.
+  bytes iv = 3;
+  // Content type (label 3), rendered as text whether the underlying CBOR
+  // value is a text string (a MIME type) or an unsigned integer (a CoAP
+  // Content-Format ID, rendered as its decimal string). Empty when absent.
+  string content_type = 4;
+  // Critical parameter labels (label 2) that a verifier must understand.
+  repeated int64 crit = 5;
+  // ALL parameters in this bucket (including the typed ones above,
+  // redundantly), as CBOR-JSON text keyed by each parameter's integer or
+  // text label. "{}" for an empty bucket.
+  string params_json = 6;
+}
+
+// Output of DecodeCose: a structural + typed-header decode of any
+// single-layer COSE message. Performs NO cryptographic verification (see
+// the package-level comment) — use VerifySign1/VerifySign/VerifyMac0/
+// Decrypt0 to authenticate the content this reports.
+message DecodeCoseResult {
+  bool ok = 1;
+  // Populated iff ok is false: "not well-formed CBOR", or "not a recognized
+  // COSE message" naming the CBOR tag/array shape that was rejected.
+  string error = 2;
+  // One of "Sign1", "Mac0", "Encrypt0", "Sign", "Mac", "Encrypt".
+  string cose_type = 3;
+  CoseHeaders protected = 4;
+  CoseHeaders unprotected = 5;
+  // The payload (Sign1/Mac0/Sign/Mac) or plaintext-placeholder — for
+  // Encrypt0/Mac/Encrypt this field is unused; see ciphertext below.
+  bytes payload = 6;
+  // True when the payload was CBOR null — RFC 9052's "detached content"
+  // convention (the real content is supplied out-of-band).
+  bool payload_detached = 7;
+  // Populated iff cose_type == "Sign1".
+  bytes signature = 8;
+  // Populated iff cose_type == "Mac0".
+  bytes mac_tag = 9;
+  // Populated iff cose_type == "Encrypt0", "Encrypt", or "Mac" (the
+  // recipient-independent ciphertext each per-recipient key decrypts/
+  // unwraps to reach): the ciphertext bytes.
+  bytes ciphertext = 10;
+  // Populated iff cose_type == "Sign": one entry per signer, in message
+  // order.
+  repeated CoseSigner signers = 11;
+  // Populated iff cose_type == "Mac" or "Encrypt": one entry per recipient,
+  // in message order.
+  repeated CoseRecipient recipients = 12;
+}
+
+// One signer of a multi-signer COSE_Sign message.
+message CoseSigner {
+  CoseHeaders protected = 1;
+  CoseHeaders unprotected = 2;
+  bytes signature = 3;
+}
+
+// One recipient of a multi-recipient COSE_Mac or COSE_Encrypt message.
+message CoseRecipient {
+  CoseHeaders protected = 1;
+  CoseHeaders unprotected = 2;
+  // The recipient's encrypted CEK/MAC-key material (a key-wrap ciphertext),
+  // or empty for a "direct" recipient that carries no key material of its
+  // own.
+  bytes encrypted_key = 3;
+}
+
+// Result of a verification/decryption attempt. See the package-level
+// ERROR CONTRACT comment for the valid-vs-error distinction.
+message VerifyResult {
+  // True iff the signature/MAC/decryption was cryptographically valid.
+  bool valid = 1;
+  // Non-empty ONLY for a request this package could not process (malformed
+  // input, unsupported algorithm, unparseable key) — never for a
+  // well-formed-but-invalid signature/MAC/ciphertext.
+  string error = 2;
+  // The verified payload/plaintext. Populated only when valid is true.
+  bytes payload = 3;
+  // The algorithm the message declared, for caller visibility (populated
+  // even when valid is false, as long as the message itself parsed).
+  string alg = 4;
+}
+
+// Input for VerifySign1: a COSE_Sign1 message plus the public key to verify
+// it against.
+message VerifySign1Request {
+  // COSE_Sign1 bytes. MUST be CBOR-tagged (tag 18) — an untagged 4-element
+  // array is structurally ambiguous with COSE_Mac0 (and, with a
+  // signatures-list trailer, COSE_Sign) so it is rejected with a clear
+  // error asking for an explicit tag, the same convention
+  // christiangeorgelucas/cbor-tools' InspectCose uses.
+  bytes cose_sign1 = 1;
+  // The signer's public key, PEM-encoded (SubjectPublicKeyInfo) — EC
+  // (P-256/P-384/P-521), OKP (Ed25519/Ed448), or RSA, matching the
+  // message's declared algorithm.
+  string public_key_pem = 2;
+  // Optional externally-supplied Additional Authenticated Data (RFC 9052
+  // §4.3) that was included at signing time. Empty when none was used.
+  bytes external_aad = 3;
+  // The actual payload, REQUIRED only when cose_sign1's own payload was
+  // CBOR null (RFC 9052's "detached content" convention — the signature
+  // covers content carried out-of-band). Leave unset for an ordinary
+  // embedded-payload message. `optional` (explicit field presence) so a
+  // legitimate zero-length detached payload is distinguishable from "not
+  // supplied" — a bare `bytes` field can't tell those apart.
+  optional bytes detached_payload = 4;
+}
+
+// Input for VerifyMac0: a COSE_Mac0 message plus the symmetric key to check
+// its authentication tag against.
+message VerifyMac0Request {
+  // COSE_Mac0 bytes. MUST be CBOR-tagged (tag 17) — an untagged 4-element
+  // array is structurally ambiguous with COSE_Sign1, same rationale as
+  // VerifySign1Request.cose_sign1.
+  bytes cose_mac0 = 1;
+  // The shared symmetric key, raw bytes (16/24/32 bytes, matching the
+  // declared HMAC algorithm's requirements).
+  bytes key = 2;
+  bytes external_aad = 3;
+  // The actual payload, REQUIRED only when cose_mac0's own payload was
+  // CBOR null (detached content — see VerifySign1Request.detached_payload).
+  // `optional` for the same zero-length-vs-unset reason.
+  optional bytes detached_payload = 4;
+}
+
+// Input for VerifySign: a multi-signer COSE_Sign message plus every public
+// key the caller is willing to trust.
+message VerifySignRequest {
+  // COSE_Sign bytes. MUST be CBOR-tagged (tag 98) — an untagged array is
+  // structurally ambiguous with COSE_Sign1/COSE_Mac0, same rationale as
+  // VerifySign1Request.cose_sign1.
+  bytes cose_sign = 1;
+  // Candidate public keys, PEM-encoded, in no particular order. Each signer
+  // in the message is checked against every supplied key whose type/curve
+  // is compatible with that signer's declared algorithm; a signer verifies
+  // if ANY supplied key validates its signature.
+  repeated string public_keys_pem = 2;
+  bytes external_aad = 3;
+}
+
+// One signer's verification outcome within a VerifySignResult.
+message SignerResult {
+  // The signer's key identifier (label 4 of its header), if present.
+  bytes kid = 1;
+  string alg = 2;
+  bool valid = 3;
+  // Populated iff valid is false and no processing error occurred: e.g.
+  // "no supplied key validated this signer's signature".
+  string note = 4;
+}
+
+// Output of VerifySign. Distinct from VerifyResult because a multi-signer
+// message has one outcome per signer, not one overall bool.
+message VerifySignResult {
+  // Non-empty ONLY for malformed input or a message this package could not
+  // process at all (never for a signer whose signature simply didn't
+  // verify — see SignerResult.valid for that, per-signer).
+  string error = 1;
+  // The shared payload all signers signed over. Populated even if some
+  // signers fail to verify (it is not gated on validity — inspect
+  // `signers` to know which signatures, if any, actually authenticate it).
+  bytes payload = 2;
+  repeated SignerResult signers = 3;
+  // True iff every signer in the message verified against at least one
+  // supplied key. False if signers is empty.
+  bool all_valid = 4;
+}
+
+// Input for Sign1: construct and sign a new COSE_Sign1 message.
+message Sign1Request {
+  bytes payload = 1;
+  // The signer's private key, PEM-encoded (PKCS#8) — EC, OKP, or RSA.
+  string private_key_pem = 2;
+  // The COSE algorithm to sign with (e.g. "ES256", "ES384", "ES512",
+  // "PS256", "PS384", "PS512", "RS256", "RS384", "RS512", "EDDSA") —
+  // REQUIRED: the caller must state the algorithm explicitly (never
+  // inferred from the key alone), the same anti-downgrade discipline
+  // christiangeorgelucas/jwt-tools' VerifySignature uses for JOSE.
+  string alg = 3;
+  // Optional key identifier to place in the protected header. Empty to
+  // omit.
+  bytes kid = 4;
+  bytes external_aad = 5;
+}
+
+// Output of Sign1/Mac0/Encrypt0: newly constructed COSE-message bytes.
+message CoseResult {
+  bytes data = 1;
+  string error = 2;
+}
+
+// Input for Mac0: construct a new COSE_Mac0 message (compute its
+// authentication tag).
+message Mac0Request {
+  bytes payload = 1;
+  // The shared symmetric key, raw bytes (16/24/32 bytes, matching alg).
+  bytes key = 2;
+  // The COSE MAC algorithm (e.g. "HMAC_256", "HMAC_384",
+  // "HMAC_512", "HMAC_256_64") — REQUIRED, same anti-downgrade
+  // rationale as Sign1.alg.
+  string alg = 3;
+  bytes kid = 4;
+  bytes external_aad = 5;
+}
+
+// Input for Encrypt0: AEAD-encrypt a new COSE_Encrypt0 message.
+message Encrypt0Request {
+  bytes plaintext = 1;
+  // The symmetric content-encryption key, raw bytes (length must match
+  // alg: 16 bytes for A128GCM, 24 for A192GCM, 32 for A256GCM).
+  bytes key = 2;
+  // The COSE AEAD algorithm (e.g. "A128GCM", "A192GCM", "A256GCM") —
+  // REQUIRED, same anti-downgrade rationale as Sign1.alg.
+  string alg = 3;
+  // The nonce/IV. When empty, a fresh random IV of the correct length for
+  // alg is generated and placed in the message's unprotected header (IV
+  // reuse under the same key breaks AES-GCM's authentication guarantee, so
+  // encryption is intentionally non-deterministic unless the caller
+  // supplies its own IV under an external nonce-management scheme).
+  bytes iv = 4;
+  bytes kid = 5;
+  bytes external_aad = 6;
+}
+
+// Input for Decrypt0: AEAD-decrypt and authenticate a COSE_Encrypt0 message.
+message Decrypt0Request {
+  // COSE_Encrypt0 bytes (CBOR tag 16, or an untagged 3-element array).
+  bytes cose_encrypt0 = 1;
+  bytes key = 2;
+  bytes external_aad = 3;
+}

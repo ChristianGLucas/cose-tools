@@ -1,0 +1,9 @@
+pycose==1.1.0
+# Pinned explicitly (pycose itself does not pin it): cbor2>=6.0.0 changed
+# CBORTag.value to decode its wrapped array/map content as immutable
+# tuple/frozendict regardless of loads(..., immutable=False) (the default).
+# pycose's CoseMessage.decode() requires a mutable list (it does
+# cose_obj.pop(0) on the tag's content) and silently mis-detects the tagged
+# array as invalid ("Bytes cannot be decoded as COSE message") under 6.x.
+# 5.9.0 is the newest release before that behavior change.
+cbor2==5.9.0

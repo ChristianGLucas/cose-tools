@@ -1,0 +1,145 @@
+name: christiangeorgelucas/cose-tools
+version: 0.1.0
+language: python
+description: >-
+  Cryptographic COSE (CBOR Object Signing and Encryption, RFC 9052, formerly
+  RFC 8152) nodes for the Axiom marketplace — decode any COSE message
+  (Sign1/Mac0/Encrypt0 and the multi-signer/multi-recipient Sign/Mac/Encrypt
+  forms) into typed headers and content, cryptographically verify a
+  COSE_Sign1 signature or COSE_Sign multi-signer signatures against a
+  caller-supplied public key, verify a COSE_Mac0 authentication tag against a
+  caller-supplied symmetric key, AEAD-decrypt a COSE_Encrypt0 message, and
+  construct new signed (Sign1), MACed (Mac0), and AEAD-encrypted (Encrypt0)
+  COSE messages. Wraps pycose (BSD-3-Clause,
+  https://github.com/TimothyClaeys/pycose — the Python COSE implementation
+  used by the pyMDOC-CBOR ISO 18013-5 mobile-driving-license/EUDI-Wallet
+  reference stack), whose full transitive dependency tree (pyca/cryptography,
+  cbor2, ecdsa, attrs, certvalidator, asn1crypto, oscrypto, cffi, pycparser)
+  is independently verified permissive. Complements
+  christiangeorgelucas/cbor-tools' InspectCose node, which performs a
+  structural-only decode of single-signer COSE messages with no
+  cryptographic verification and no key material — this package is the
+  crypto-verify/sign superset: it rejects a wrong key, a tampered payload,
+  and an algorithm-confusion downgrade, and every key is supplied fresh by
+  the caller on each call (nothing generated, stored, or remembered). Every
+  node is a pure, deterministic-where-the-domain-allows, single-input to
+  single-output transform; malformed input returns a structured error, never
+  a crash.
+license: MIT
+author: Christian George Lucas
+tags:
+  - cose
+  - cbor
+  - cryptography
+  - signature
+  - mac
+  - encryption
+  - rfc9052
+nodes:
+    - name: DecodeCose
+      input: CoseInput
+      output: DecodeCoseResult
+      description: >-
+        Decode any single-layer COSE message — COSE_Sign1 (tag 18), COSE_Mac0
+        (tag 17), COSE_Encrypt0 (tag 16), or the multi-signer/multi-recipient
+        COSE_Sign (tag 98), COSE_Mac (tag 97), COSE_Encrypt (tag 96) — into
+        its message type, protected/unprotected headers (typed alg/kid/iv/
+        content_type/crit fields plus a full params_json escape hatch),
+        payload/ciphertext, and (for the multi forms) one entry per signer or
+        recipient. Performs NO cryptographic verification — this is the
+        structural + typed-header decode; pair with VerifySign1/VerifySign/
+        VerifyMac0/Decrypt0 to authenticate what it reports. A superset of
+        christiangeorgelucas/cbor-tools' InspectCose (which handles only the
+        three single-layer forms and reports headers as opaque JSON, not
+        typed/decoded algorithm names). Malformed CBOR or an unrecognized
+        message shape yields a structured error, never a crash.
+    - name: VerifySign1
+      input: VerifySign1Request
+      output: VerifyResult
+      description: >-
+        Cryptographically verify a COSE_Sign1 message's signature against a
+        CALLER-SUPPLIED public key (PEM SubjectPublicKeyInfo — EC P-256/384/
+        521, OKP Ed25519/Ed448, or RSA, matching the message's declared
+        algorithm; never fetched or stored). A well-formed message with a
+        wrong key, a tampered payload, or a tampered protected header returns
+        valid:false with no error — error is reserved for input this package
+        could not process at all (malformed CBOR, an unsupported algorithm,
+        or key material that fails to parse). Returns the verified payload
+        only when valid is true.
+    - name: VerifyMac0
+      input: VerifyMac0Request
+      output: VerifyResult
+      description: >-
+        Cryptographically verify a COSE_Mac0 message's authentication tag
+        against a CALLER-SUPPLIED symmetric key (raw bytes, never stored). A
+        well-formed message with a wrong key or a tampered payload/header
+        returns valid:false with no error — error is reserved for
+        unprocessable input (malformed CBOR or an unsupported algorithm).
+        Returns the verified payload only when valid is true.
+    - name: VerifySign
+      input: VerifySignRequest
+      output: VerifySignResult
+      description: >-
+        Cryptographically verify a multi-signer COSE_Sign message against a
+        list of CALLER-SUPPLIED candidate public keys (PEM, never stored):
+        each signer is checked against every supplied key compatible with
+        its declared algorithm, and verifies if any of them validates its
+        signature. Returns a per-signer valid/invalid outcome (never a
+        single collapsed bool, since different signers can have different
+        outcomes) plus all_valid (true iff every signer verified). error is
+        reserved for input this package could not process at all (malformed
+        CBOR or an unsupported message shape) — a signer whose signature
+        simply does not verify is reported via that signer's valid:false,
+        not via error.
+    - name: Sign1
+      input: Sign1Request
+      output: CoseResult
+      description: >-
+        Construct and sign a new COSE_Sign1 message: given a payload, a
+        CALLER-SUPPLIED private key (PEM PKCS#8 — EC, OKP, or RSA, never
+        stored), and a REQUIRED explicit algorithm (e.g. "ES256", "EDDSA",
+        "PS256" — never inferred from the key alone, so a caller cannot
+        accidentally downgrade to a weaker algorithm the key also supports),
+        produces CBOR-encoded, tag-18 COSE_Sign1 bytes with the given kid (if
+        any) in the protected header. Deterministic for deterministic
+        algorithms (EdDSA, and ECDSA when the underlying curve implementation
+        uses RFC 6979 deterministic nonces); ECDSA signatures may otherwise
+        vary run to run by design, which does not affect verification.
+        Malformed input, an unrecognized algorithm, or unparseable key
+        material yields a structured error, never a crash.
+    - name: Mac0
+      input: Mac0Request
+      output: CoseResult
+      description: >-
+        Construct a new COSE_Mac0 message: given a payload, a
+        CALLER-SUPPLIED symmetric key (raw bytes, 16/24/32 bytes matching
+        alg, never stored), and a REQUIRED explicit HMAC algorithm (e.g.
+        "HMAC_256"), computes the authentication tag and produces
+        CBOR-encoded, tag-17 COSE_Mac0 bytes. Deterministic given the same
+        inputs. Malformed input, an unrecognized algorithm, or a
+        wrong-length key yields a structured error, never a crash.
+    - name: Encrypt0
+      input: Encrypt0Request
+      output: CoseResult
+      description: >-
+        AEAD-encrypt a new COSE_Encrypt0 message: given plaintext, a
+        CALLER-SUPPLIED symmetric key (raw bytes, 16/24/32 bytes matching
+        alg, never stored), and a REQUIRED explicit AEAD algorithm (e.g.
+        "A128GCM", "A256GCM"), produces CBOR-encoded, tag-16 COSE_Encrypt0
+        bytes. If `iv` is left empty a fresh random nonce of the correct
+        length is generated and carried in the message's unprotected header
+        (encryption is then intentionally non-deterministic — reusing an IV
+        under the same AES-GCM key breaks its authentication guarantee); pass
+        an explicit `iv` only under an external nonce-uniqueness scheme.
+        Malformed input, an unrecognized algorithm, or a wrong-length key
+        yields a structured error, never a crash.
+    - name: Decrypt0
+      input: Decrypt0Request
+      output: VerifyResult
+      description: >-
+        AEAD-decrypt and authenticate a COSE_Encrypt0 message against a
+        CALLER-SUPPLIED symmetric key (raw bytes, never stored). A
+        well-formed message with a wrong key or tampered ciphertext/header
+        returns valid:false with no error — error is reserved for
+        unprocessable input (malformed CBOR or an unsupported algorithm).
+        Returns the decrypted plaintext only when valid is true.
